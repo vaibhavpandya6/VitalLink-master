@@ -163,12 +163,70 @@ def is_duplicate(title: str):
     sent_alerts_cache.add(key)
     return False
 
+def fetch_gnews():
+
+    print("🌍 Fetching from GNews...")
+
+    url = "https://gnews.io/api/v4/search"
+
+
+
+    params = {
+
+        "q": "accident OR explosion OR earthquake OR fire",
+
+        "lang": "en",
+
+        "max": 5,
+
+        "apikey": os.getenv("GNEWS_API_KEY"),
+
+    }
+
+
+
+    try:
+
+        res = requests.get(url, params=params, timeout=10)
+
+        data = res.json()
+
+        return data.get("articles", [])
+
+    except Exception as e:
+
+        print("❌ GNews error:", e)
+
+        return []
+
+def remove_duplicates(articles):
+
+    seen = set()
+
+    unique = []
+
+
+
+    for a in articles:
+
+        title = a.get("title", "").lower()
+
+        if title and title not in seen:
+
+            seen.add(title)
+
+            unique.append(a)
+
+
+
+    return unique
 
 # ---------------------------------------------------------
 # 5️⃣ Main News Processing
 # ---------------------------------------------------------
 def process_news():
     print("📰 Fetching latest disaster news...")
+    articles = []
 
     try:
         res = requests.get(
@@ -182,15 +240,19 @@ def process_news():
             },
             timeout=10,
         )
+        articles += res.json().get("articles", [])
+    except Exception as e:
+        print("❌ NewsAPI error:", e)
+    
+    articles += fetch_gnews()
+    # print(articles)
+    articles = remove_duplicates(articles)
 
-        if res.status_code != 200:
-            print("❌ NewsAPI error:", res.text)
-            return
+    print(f"✅ Total combined articles: {len(articles)}")
 
-        articles = res.json().get("articles", [])
-        print(f"✅ {len(articles)} articles fetched.")
+        
 
-        for article in articles:
+    for article in articles:
             title = article.get("title", "")
             desc = article.get("description", "")
             content = article.get("content", "")
@@ -251,8 +313,8 @@ def process_news():
                 except Exception as e:
                     print("❌ Node error:", e)
 
-    except Exception as err:
-        print("❌ Error:", err)
+    # except Exception as err:
+    #     print("❌ Error:", err)
 
 
 # ---------------------------------------------------------
