@@ -1,6 +1,8 @@
 from fastapi import FastAPI, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
-import requests, re, os
+import requests, re, os , json
+import google.generativeai as genai
+
 from dotenv import load_dotenv
 from apscheduler.schedulers.background import BackgroundScheduler
 import spacy
@@ -17,6 +19,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
+model = genai.GenerativeModel("gemini-2.5-flash")       
 
 NEWS_API_KEY = os.getenv("NEWS_API_KEY")
 NODE_API_URL = os.getenv("NODE_API_URL")
@@ -82,6 +87,54 @@ def extract_injury_count(text: str):
 
     return max_injuries, confidence
 
+def ai_extract_disaster_info(text: str):
+    """
+    Uses Gemini AI to extract structured disaster information.
+    """
+
+    if not text or len(text) < 40:
+        return None
+
+    prompt = f"""
+    Extract disaster information from the news text.
+
+    Return ONLY valid JSON.
+
+    {{
+      "incident_type": "",
+      "location": "",
+      "injured_count": 0,
+      "severity": "low"
+    }}
+
+    NEWS:
+    {text}
+    """
+
+    try:
+        response = model.generate_content(prompt)
+        print("Raw Gemini response:", response.text)
+
+        raw = response.text.strip()
+
+        # find JSON inside response
+        start = raw.find("{")
+        end = raw.rfind("}") + 1
+
+        if start == -1 or end == -1:
+            print("⚠ Gemini returned non-JSON:", raw)
+            return None
+
+        json_text = raw[start:end]
+        
+
+        return json.loads(json_text)
+
+    except Exception as e:
+        print("❌ Gemini extraction failed:", e)
+        return None
+
+
 
 # ---------------------------------------------------------
 # 3️⃣ Extract Location using NER
@@ -124,7 +177,7 @@ def process_news():
                 "q": "accident OR crash OR explosion OR disaster OR earthquake OR fire",
                 "language": "en",
                 "sortBy": "publishedAt",
-                "pageSize": 10,
+                "pageSize": 5,
                 "apiKey": NEWS_API_KEY,
             },
             timeout=10,
@@ -142,6 +195,8 @@ def process_news():
             desc = article.get("description", "")
             content = article.get("content", "")
 
+            print(f"\n🔍 Processing article:", title)
+
             full_text = f"{title}. {desc}. {content}"
 
             if is_duplicate(title):
@@ -149,25 +204,44 @@ def process_news():
 
             # 🔥 Filter non-disaster content early
             if not any(word in full_text.lower() for word in DISASTER_KEYWORDS):
+                print("⚠ No disaster keywords found, skipping article.")
                 continue
 
-            injury_count, injury_conf = extract_injury_count(full_text)
-            location, loc_conf = extract_location(full_text)
+            # injury_count, injury_conf = extract_injury_count(full_text)
+            # location, loc_conf = extract_location(full_text)
 
-            final_confidence = round((injury_conf + loc_conf) / 2, 2)
+            ai_data = ai_extract_disaster_info(full_text)
+            print("✅ AI Extraction:", ai_data)
 
+            if not ai_data:
+                print("⚠ AI extraction returned None for article:", title)
+                injury_count, injury_conf = extract_injury_count(full_text)
+                location, loc_conf = extract_location(full_text)
+                incident_type = "incident"
+                severity = "unknown"
+
+            else:
+
+                injury_count = ai_data.get("injured_count", 0)
+                location = ai_data.get("location", "Unknown")
+                incident_type = ai_data.get("incident_type", "incident")
+                severity = ai_data.get("severity", "low")
+
+            
+
+            final_confidence = 0.9
             print(f"📰 {title}")
             print(f"📍 Location: {location}")
             print(f"🏥 Injured: {injury_count}")
             print(f"🎯 Confidence: {final_confidence}")
 
-            if injury_count >= 10 and final_confidence >= 0.6:
-
+            if injury_count >= 10:
                 alert = {
                     "title": title,
+                    "incidentType": incident_type,
                     "city": location,
                     "patientsAffected": injury_count,
-                    "confidence": final_confidence,
+                    "severity": severity,
                     "bloodNeeded": ["O+", "A+", "B+"],
                 }
 
@@ -199,3 +273,47 @@ def start_scheduler():
 @app.on_event("shutdown")
 def shutdown_event():
     scheduler.shutdown()
+    
+
+
+
+from pydantic import BaseModel
+
+class TestNews(BaseModel):
+    title: str
+    description: str
+    content: str
+
+
+@app.post("/api/test-news")
+def test_news(data: TestNews):
+    full_text = f"{data.title}. {data.description}. {data.content}"
+
+    print("\n🧪 Manual Test Triggered")
+    print("TEXT:", full_text)
+
+    ai_data = ai_extract_disaster_info(full_text)
+
+    if ai_data:
+        injury_count = ai_data.get("injured_count", 0)
+        location = ai_data.get("location", "Unknown")
+        incident_type = ai_data.get("incident_type", "incident")
+        severity = ai_data.get("severity", "low")
+    else:
+        print("⚠ AI failed → fallback")
+        injury_count, _ = extract_injury_count(full_text)
+        location, _ = extract_location(full_text)
+        incident_type = "incident"
+        severity = "unknown"
+
+    result = {
+        "incidentType": incident_type,
+        "location": location,
+        "injured": injury_count,
+        "severity": severity
+    }
+
+    print("✅ RESULT:", result)
+
+    return result
+
